@@ -201,27 +201,34 @@
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (!reducedMotion) setInterval(tick, 2400);
 
-  // live teaser: read the last few readings from the monitor's csv (no camera frames, just numbers)
+  // the teaser reads the current count directly, independent of cached history exports
   const status = document.getElementById("status");
   const statusText = document.getElementById("status-text");
-  const STALE_AFTER_MILLISECONDS = 30000;
+  const STALE_AFTER_SECONDS = 30;
+
+  function showLineReading(reading) {
+    if (!Number.isSafeInteger(reading.count) || reading.count < 0 ||
+        !Number.isFinite(Date.parse(reading.count_computed_at)) ||
+        !Number.isFinite(reading.image_age_seconds) || reading.image_age_seconds < 0 ||
+        reading.image_age_seconds > STALE_AFTER_SECONDS) throw new Error("invalid or stale count");
+    const count = reading.count;
+    statusText.textContent = count === 0 ? "live · the line is empty"
+      : `live · about ${count} ${count === 1 ? "person" : "people"} in line`;
+    status.querySelector(".pulse").hidden = false;
+    status.classList.add("shown");
+    targetLength = Math.max(1, Math.min(MAX_PEOPLE, count));
+    if (reducedMotion) { while (queue.length > targetLength) serveFront(); while (queue.length < targetLength) join(); }
+  }
 
   async function checkLine() {
     try {
-      const response = await fetch("/lunch-line-monitor/history?hours=0.05", { cache: "no-store" });
+      const response = await fetch("/lunch-line-monitor/api/count", { cache: "no-store" });
       if (!response.ok) throw new Error(response.status);
-      const rows = (await response.text()).trim().split("\n").slice(1).filter(Boolean);
-      const recent = rows.slice(-15).map((row) => row.split(","));
-      const last = recent[recent.length - 1];
-      if (!last || Date.now() - Number(last[1]) > STALE_AFTER_MILLISECONDS) throw new Error("stale");
-      const average = Math.round(recent.reduce((sum, row) => sum + Number(row[2]), 0) / recent.length);
-      statusText.textContent = average === 0 ? "live · the line is empty"
-        : `live · about ${average} ${average === 1 ? "person" : "people"} in line`;
-      status.classList.add("shown");
-      targetLength = Math.max(1, Math.min(MAX_PEOPLE, average));
-      if (reducedMotion) { while (queue.length > targetLength) serveFront(); while (queue.length < targetLength) join(); }
+      showLineReading(await response.json());
     } catch {
-      status.classList.remove("shown");
+      statusText.textContent = "live count unavailable";
+      status.querySelector(".pulse").hidden = true;
+      status.classList.add("shown");
       targetLength = 5;
     }
   }
